@@ -365,7 +365,11 @@ CARVE_MIN_VOTES = 1             # 이만큼의 시점이 관통을 확인하면 
 # 이보다 가까운 곳은 depth가 무효(0)가 됨 - 카메라에 가까운 키 큰 물체 윗부분이 사라지는 원인 후보.
 RS_MIN_Z_MM = (("1280x720", 280.0), ("848x480", 195.0))
 FIXED_VIEW_DEBUG_SAVE = True           # F키 실행마다 시점별 점군을 ZEUS_DIR/f_debug/<시각>/ 에 저장(원인 추적용)
-FIXED_VIEW_SETTLE_SEC = 6.0  # 도착 후 캡처 전 최소 대기 시간(초, 벽시계 기준).
+FIXED_VIEW_SETTLE_SEC = 3.0  # F키: 도착 후 캡처 전 최소 대기 시간(초, 벽시계 기준).
+# 2026-09-29: 6.0 -> 3.0 (촬영 시간 단축). 이후 시점마다 depth 15장 중앙값 수집(~0.5초)이 더 붙음.
+# 진동이 덜 가라앉은 채 찍히면 시점 간 정합이 나빠지므로, 줄인 뒤 [물체별 정합 잔차]/[depth 보정] 이동량이
+# 6.0초 때보다 커지는지 비교해 볼 것.
+FIXED_VIEW_DIAG_SETTLE_SEC = 6.0  # D키(재현성 진단)는 그대로 6초 - 예전 진단 결과와 비교 가능하게 유지
 # 2026-09-27: 실측 로그로 확인된 버그 수정.
 #   이전엔 "for _ in range(N): rclpy.spin_once(timeout_sec=0.1)" 식으로 스핀 "횟수"만
 #   정해뒀는데, spin_once는 처리할 콜백(카메라가 20~30Hz로 계속 쏘는 이미지 메시지 등)이
@@ -2564,7 +2568,7 @@ class GraspNetLiveNode(Node):
                 self.get_logger().warn(f"[진단] '{name}' 이동 실패({msg}) - 건너뜀.")
                 continue
             self.get_logger().info(f"[진단] '{name}' 웨이포인트로 이동 중...")
-            self._settle(FIXED_VIEW_SETTLE_SEC)
+            self._settle(FIXED_VIEW_DIAG_SETTLE_SEC)
             views.append(_grab_view(f"view_{name}"))
 
         front_view = next((v for v in views if v["name"] == "view_front"), None)
