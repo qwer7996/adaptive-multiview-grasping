@@ -171,7 +171,12 @@ GRASP_OBJECT_ASSIGN_DIST_M = 0.03 # grasp 중심이 물체 덩어리 점에서 �
 J6_SWING_WARN_DEG = 100.0         # IK는 풀려도 J6이 이 값보다 많이 돌아야 하면 경고 표시
                                    # (예전에 겪은 "J6이 180도 가까이 도는" 현상을 실행
                                    # 전에 미리 알 수 있게 함 - 자동 배제는 아니고 표시만).
-GRIPPER_MAX_OPENING_MM = 45.0     # Festo EHPS-16-A-RA50 실측 개폭 한계 (SAM2 스크립트와 동일값)
+GRIPPER_PHYSICAL_OPENING_MM = 49.0  # Festo EHPS-16-A-RA50 손가락 안쪽 실제 최대 개폭(공압이라 접근 시 항상 끝까지 열림).
+                                    # 몸체 간섭 검사의 손가락 박스 위치에 씀.
+GRIPPER_MAX_OPENING_MM = 47.0     # 파지 후보로 허용할 실측 폭 상한(필터). 2026-09-29: 45 -> 47 (원통 윗면 44mm 파지용).
+                                   # 실제 개폭 49mm 대비 한쪽 최소 1mm 여유. 실측 폭은 합친 점군 기준이라 실제보다
+                                   # 1~3mm 크게 나오는 경향(44mm 원통 -> 44.7~47mm 실측)이 있어 실제 여유는 보통 그보다 큼.
+                                   # 단, 핸드아이/로봇 위치 오차는 이 여유에 반영되지 않음.
 
 # --- 수직 접근 게이트 ---
 # 경로 계획(모션 플래너)이 없는 상태라, 로봇 팔이 크게 꺾이거나 옆에서 파고드는
@@ -215,7 +220,7 @@ GRIPPER_GEOMETRY_MEASURED = False
 GRIPPER_CLEARANCE_CHECK = True
 # 손가락 길이는 GRASP_INSERTION_DEPTH_MM(32mm)보다 길어야 함 - 짧으면 윗면 파지에서 손바닥(몸체 박스)이
 # 물체 윗면에 닿는다고 판정돼 전부 탈락함. 지금까지 32mm 삽입으로 실제 파지가 됐으니 실제로도 더 김.
-GRIPPER_FINGER_BOX = dict(         # 손가락 한 쪽(±X 대칭으로 2개 생성). 안쪽 면 = 최대개폭/2
+GRIPPER_FINGER_BOX = dict(         # 손가락 한 쪽(±X 대칭으로 2개 생성). 안쪽 면 = 실제 개폭(GRIPPER_PHYSICAL_OPENING_MM)/2
     thickness_mm=6.0, length_mm=45.0, half_depth_mm=8.0)
 GRIPPER_BODY_BOXES = [             # (이름, 중심 xyz mm, 반치수 xyz mm) - TCP 좌표계
     ("gripper_body", (0.0, 0.0, -95.5), (30.0, 22.0, 50.5)),    # 손가락 뿌리(-45)~플랜지(-146)
@@ -1591,7 +1596,7 @@ def pick_candidates_per_object(cands, max_total, per_object):
 def _gripper_boxes_local():
     """TCP 좌표계(mm) 박스 리스트: (이름, 중심(3,), 반치수(3,), 종류 'finger'|'body')."""
     fb = GRIPPER_FINGER_BOX
-    half_open = GRIPPER_MAX_OPENING_MM / 2.0
+    half_open = GRIPPER_PHYSICAL_OPENING_MM / 2.0
     xc = half_open + fb["thickness_mm"] / 2.0
     boxes = []
     for sgn, nm in ((1.0, "finger+"), (-1.0, "finger-")):

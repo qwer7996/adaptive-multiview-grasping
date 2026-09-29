@@ -291,6 +291,23 @@ def test_object_between_fingers_is_not_collision():
     assert ok, why
 
 
+def _cylinder(diam_mm, n=3000, seed=8):
+    rng = np.random.default_rng(seed)
+    th = rng.uniform(0, 2 * np.pi, n)
+    z = rng.uniform(0, 48, n)
+    r = diam_mm / 2.0
+    return np.c_[r * np.cos(th), r * np.sin(th), z]
+
+
+def test_cylinder_44mm_fits_physical_opening_but_50mm_does_not():
+    """실제 개폭 49mm 기준: 44mm 원통은 손가락 사이에 들어가고, 50mm는 손가락과 간섭."""
+    tcp = [0, 0, 10.0]
+    ok, why = g.gripper_clearance(tool_R(0), tcp, _cylinder(44.0), TABLE, np.array([0, 0, 1.0]), 100.0)
+    assert ok, why
+    ok, why = g.gripper_clearance(tool_R(0), tcp, _cylinder(50.0), TABLE, np.array([0, 0, 1.0]), 100.0)
+    assert not ok and "finger" in why
+
+
 # ---------------------------------------------------------------- 노드 메서드 스모크 (가짜 로봇/GraspGroup)
 class _Log:
     def info(self, *a): pass
