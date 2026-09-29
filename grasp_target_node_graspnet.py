@@ -46,9 +46,9 @@ workspace_mask 대체:
 수직 접근 게이트 + Z 안전 하한:
   경로 계획(모션 플래너)이 없어서, 로봇이 옆에서 파고드는 자세로 접근하면
   주변 물체/팔 자체와 충돌할 위험을 검증할 방법이 없음. 그래서 폭 필터를
-  통과한 grasp 중 score 순으로 훑으면서, 로봇 베이스 기준 orientation이
-  "위에서 거의 수직으로 내려오는" 범위(ORIENTATION_RY_TOL_DEG,
-  ORIENTATION_RX_TARGET_DEG±ORIENTATION_RX_TOL_DEG) 안인 첫 후보만 채택함.
+  통과한 grasp 중 score 순으로 훑으면서, 접근축 기울기가 MAX_APPROACH_TILT_DEG
+  이하이고 그리퍼 몸체/카메라 모델(GRIPPER_*)이 테이블·주변 점군과 간섭하지 않는
+  후보만 채택함 (2026-09-29: 예전 Ry/Rx 오일러 허용범위 게이트를 대체).
   수직 후보가 하나도 없으면(= 옆에서 접근해야만 하는 물체) 실행하지 않고
   로그만 남김 - 이건 나중에 Move/Push 로직(물체를 밀거나 옮겨서 다시 위에서
   보이게 만드는 것)이 붙을 자리이고, 아직 미구현임.
@@ -129,6 +129,10 @@ WIDTH_MEASURE_THIRD_AXIS_RANGE_M = 0.03  # 세 번째 축 방향 제한 (기존 
                                            # 문제. 닫히는 축은 이미 5cm 제한이 있어 완전
                                            # 무제한은 아님.
 WIDTH_MEASURE_MIN_POINTS = 5             # 이보다 점이 적으면 실측 실패로 간주
+# 2026-09-29: max-min은 박스 안 떨어진 점 몇 개(허공 점/옆 물체 조각)에 폭이 통째로 부풀었음.
+# grasp 중심에서 양쪽 바깥으로 훑으면서 처음 만나는 표면 덩어리까지만 쓰고, 그 뒤로 이 간격 이상
+# 비는 곳이 나오면 거기서 끊음(중심과 첫 표면 사이의 빈 공간은 허용 - 옆면 두 개만 보이는 경우 보존).
+WIDTH_MEASURE_GAP_M = 0.008
 
 NUM_POINT = 20000
 NUM_VIEW = 300
@@ -158,8 +162,12 @@ EDGE_GRADIENT_THRESHOLD_MM_PER_PX = 8.0  # 물체 경계에서 depth가 그림�
 # 삭제됨 - 어두운/검은 물체나 비스듬한 옆면처럼 depth가 성근 곳이 통째로 사라지는 원인). True면 무효 픽셀을
 # '정보 없음'으로 보고 양쪽 이웃이 모두 유효할 때만 기울기를 잼. False면 예전 Sobel 방식.
 EDGE_FILTER_IGNORE_INVALID = True
-GRASP_LOG_TOP_K = 20              # score 상위 몇 개까지 위치를 콘솔에 출력할지
+GRASP_LOG_TOP_K = 20              # score 상위 몇 개까지 위치를 콘솔에 출력할지 (출력만 - 실측 폭은 전부 잼)
+# 2026-09-29: 예전엔 실측 폭을 상위 GRASP_LOG_TOP_K개만 재고 나머지는 1.5~1.7배 과대예측되는
+# 네트워크 폭으로 필터링해서, 물체가 여럿이면 점수 낮은 작은 물체(큐브)의 grasp가 구조적으로 탈락했음.
 MAX_CANDIDATES_TO_OFFER = 5       # 실행 후보로 사람이 직접 고를 수 있게 보여줄 최대 개수
+MAX_CANDIDATES_PER_OBJECT = 2     # 물체별로 먼저 이만큼씩 자리를 보장(한 물체가 후보를 독식하지 않게)
+GRASP_OBJECT_ASSIGN_DIST_M = 0.03 # grasp 중심이 물체 덩어리 점에서 이 거리 안이면 그 물체 소속
 J6_SWING_WARN_DEG = 100.0         # IK는 풀려도 J6이 이 값보다 많이 돌아야 하면 경고 표시
                                    # (예전에 겪은 "J6이 180도 가까이 도는" 현상을 실행
                                    # 전에 미리 알 수 있게 함 - 자동 배제는 아니고 표시만).
@@ -185,9 +193,41 @@ GRIPPER_MAX_OPENING_MM = 45.0     # Festo EHPS-16-A-RA50 실측 개폭 한계 (S
 # 얕은 각도로 접근하는 경로가 테이블 표면을 스칠 수 있음. Move/Push나 실제
 # 경로계획(MoveIt) 없이는 이 위험 자체가 사라지지 않으므로, 매 실행마다
 # descend_grasp까지 신중하게 지켜볼 것.
-ORIENTATION_RY_TOL_DEG = 90.0
-ORIENTATION_RX_TARGET_DEG = 178.474291
-ORIENTATION_RX_TOL_DEG = 90.0
+#
+# 2026-09-29: 오일러(Ry/Rx) 허용범위 게이트를 '접근축 기울기'로 교체.
+# 예전 값(Ry±90, Rx=178.47±90)은 ZYX 오일러에서 Ry가 원래 [-90,90]이라 Ry 조건은 아무것도 안
+# 걸렀고, 둘을 합치면 "접근축이 아래를 향하기만 하면 됨(수직~수평 전부)"과 같은 의미였음 - 설정값만
+# 봐서는 몇 도 제한인지 알 수 없었음. 이제 기울기 = 접근축과 월드 -Z 사이 각도로 직접 계산함.
+# 이 값은 상한일 뿐이고, 실제로 얼마나 눕힐 수 있는지는 아래 GRIPPER_* 모델로 후보마다 테이블/주변
+# 점군과의 간섭을 검사해서 결정함(물체가 없는 방향이면 더 눕혀도 통과, 테이블에 몸체가 닿으면 탈락).
+MAX_APPROACH_TILT_DEG = 90.0
+
+# --- 그리퍼/카메라 몸체 간섭 검사 (2026-09-29) ---
+# GraspNet collision 필터는 GraspNet 기본 손가락 모양만 보고, Z 안전 하한은 TCP 한 점만 봄 -
+# 기울어진 접근에서 그리퍼 본체/손목 카메라가 테이블이나 옆 물체에 닿는지는 아무도 안 봤음.
+# 각 후보마다 아래 박스들을 최종 자세에 놓고, 접근 경로(아래 SWEEP)를 따라 쓸면서
+#   (1) 테이블 평면보다 낮아지는지, (2) 점군 점이 박스 안에 들어오는지를 검사함.
+# 박스 좌표계 = TCP 좌표계(mm): X=그리퍼 닫히는 방향, Y=제3축, Z=접근 방향(물체 쪽이 +).
+# 즉 그리퍼 몸체는 Z가 음수(TCP 뒤쪽)에 있음.
+# !!! 아래 치수는 실측값이 아님(자리표시값). 실제 Festo EHPS-16 + 어댑터 + D435 장착 위치를
+# !!! 자로 재서 바꾸고 GRIPPER_GEOMETRY_MEASURED = True로 바꿀 것. 그 전까지는 매 실행 경고가 뜸.
+GRIPPER_GEOMETRY_MEASURED = False
+GRIPPER_CLEARANCE_CHECK = True
+# 손가락 길이는 GRASP_INSERTION_DEPTH_MM(32mm)보다 길어야 함 - 짧으면 윗면 파지에서 손바닥(몸체 박스)이
+# 물체 윗면에 닿는다고 판정돼 전부 탈락함. 지금까지 32mm 삽입으로 실제 파지가 됐으니 실제로도 더 김.
+GRIPPER_FINGER_BOX = dict(         # 손가락 한 쪽(±X 대칭으로 2개 생성). 안쪽 면 = 최대개폭/2
+    thickness_mm=6.0, length_mm=45.0, half_depth_mm=8.0)
+GRIPPER_BODY_BOXES = [             # (이름, 중심 xyz mm, 반치수 xyz mm) - TCP 좌표계
+    ("gripper_body", (0.0, 0.0, -95.5), (30.0, 22.0, 50.5)),    # 손가락 뿌리(-45)~플랜지(-146)
+    ("camera", (0.0, 55.0, -120.0), (45.0, 13.0, 13.0)),         # D435(90x25x25) 장착 위치 - 실측 필요
+]
+GRIPPER_TABLE_CLEARANCE_MM = 5.0   # 몸체/카메라 박스가 테이블 평면 위로 최소 이만큼 떠 있어야 함
+GRIPPER_CLOUD_MIN_POINTS = 5       # 박스 안 점이 이 개수 이상이면 간섭(점군 노이즈 몇 개는 허용)
+GRIPPER_FINGER_IGNORE_BELOW_MM = 4.0  # 손가락 검사에선 테이블 높이 이 이하 점 무시(테이블은 평면 검사가 담당)
+# 접근 경로 가정: pick_and_place가 grasp 자세 그대로 +LIFT_HEIGHT_MM 위에서 월드 Z로 내려온다고 가정
+# (계획 출력의 '접근/후퇴 높이: +100mm'). 서버가 접근축 방향으로 들어가면 "approach"로 바꿀 것.
+GRIPPER_SWEEP_MODE = "world_z"     # "world_z" | "approach" | "none"
+GRIPPER_SWEEP_STEP_MM = 10.0
 
 # --- Z 안전 하한 ---
 # 오늘 SAM2 스크립트로 실제 로봇을 움직였을 때, 계산된 목표 Z가 테이블보다
@@ -305,6 +345,22 @@ DEPTH_REFINE_MAX_LATERAL_MM = 40.0     # 면 내 보정량이 이보다 크면 �
 DEPTH_REFINE_MAX_TOP_DH_M = 0.006      # 윗면 높이가 front와 이보다 다르면 '같은 면'이 아니라고 보고 윗면 기준 정렬 안 씀
 DEPTH_REFINE_TEXTURE_MIN_CC = 0.6      # 테이블 무늬 정렬(ECC) 상관이 이보다 낮으면 신뢰 안 함
 DEPTH_REFINE_FOOTPRINT_DILATE_M = 0.010  # 물체가 놓인 자리(+이 여유)는 무늬 정렬에서 제외
+# 2026-09-29: 물체 여러 개일 때 물체별 이동 벡터를 그냥 평균내면, 한 쌍이 잘못 매칭돼도 티가 안 남.
+# 강체 이동이면 모든 물체의 벡터가 같아야 하므로, 서로 이보다 다르면 잘못된 매칭이 섞인 것으로 봄
+# (3개 이상이면 중앙값에서 먼 것만 빼고, 2개면 어느 쪽이 틀렸는지 모르니 윗면 정렬 자체를 기각).
+DEPTH_REFINE_MULTI_OBJ_MAX_SPREAD_M = 0.006
+DEPTH_REFINE_MULTI_OBJ_MATCH_DIST_M = 0.05
+
+# --- 자유공간 카빙 (2026-09-29) ---
+# 시점 합치기는 합집합이라 한 시점의 허공 점(스테레오 경계 '스커트', flying pixel)은 다른 시점이
+# 그 자리를 비어 있다고 봤어도 그대로 남았음. 시점 i의 점 p를 시점 j 카메라로 투영했을 때 j가 그 근처
+# 어디서도 p보다 CARVE_DEPTH_TOL_M 이상 앞의 표면을 못 봤다면(= p를 관통해서 뒤를 봤다면) p를 지움.
+# j에서 depth 무효/가려짐이면 판정 안 함 -> 한 시점에서만 보이는 진짜 옆면은 안 지워짐.
+# 허용 오차는 시점 간 정합 잔차보다 커야 함(작으면 진짜 모서리가 깎임) - 정합이 좋아지면 줄일 수 있음.
+FREE_SPACE_CARVE = True
+CARVE_DEPTH_TOL_M = 0.008       # 광선 방향 여유
+CARVE_LATERAL_TOL_M = 0.006     # 옆 방향 여유(이 반경 안 픽셀 중 가장 가까운 표면으로 판정)
+CARVE_MIN_VOTES = 1             # 이만큼의 시점이 관통을 확인하면 제거
 # RealSense D435/D435i/D435f/D435if 최소 측정거리(데이터시트 Table 4-11, 깊이 스트림 해상도별).
 # 이보다 가까운 곳은 depth가 무효(0)가 됨 - 카메라에 가까운 키 큰 물체 윗부분이 사라지는 원인 후보.
 RS_MIN_Z_MM = (("1280x720", 280.0), ("848x480", 195.0))
@@ -421,7 +477,10 @@ def measure_grasp_width_m(cloud_points_m, translation_m, R_cam):
     중심을 닫히는 축 방향으로 재조정해서 같이 반환함(접근/제3축 방향은 안 건드림 -
     그 방향은 원래 GraspNet 예측을 신뢰).
 
-    반환: (실측 폭 m, 재조정된 중심 m(3,)) - 측정 실패 시 (None, None)."""
+    2026-09-29: 폭 = max-min 대신 _contiguous_extent(중심에서 바깥으로 처음 만나는 표면 덩어리까지,
+    그 뒤 WIDTH_MEASURE_GAP_M 이상 빈 곳에서 끊음) - 떨어진 허공 점/옆 물체 조각에 폭이 부푸는 것 방지.
+
+    반환: (실측 폭 m, 재조정된 중심 m(3,), 제외된 바깥 점 수) - 측정 실패 시 (None, None, 0)."""
     approach_axis = R_cam[:, 0]
     closing_axis = R_cam[:, 1]
     third_axis = R_cam[:, 2]
@@ -435,13 +494,36 @@ def measure_grasp_width_m(cloud_points_m, translation_m, R_cam):
             (np.abs(third_proj) <= WIDTH_MEASURE_THIRD_AXIS_RANGE_M))
 
     if mask.sum() < WIDTH_MEASURE_MIN_POINTS:
-        return None, None
+        return None, None, 0
 
     closing_vals = closing_proj[mask]
-    width_m = float(closing_vals.max() - closing_vals.min())
-    mid = float((closing_vals.max() + closing_vals.min()) / 2.0)
+    lo, hi = _contiguous_extent(closing_vals, WIDTH_MEASURE_GAP_M)
+    n_dropped = int(((closing_vals < lo) | (closing_vals > hi)).sum())
+    width_m = float(hi - lo)
+    mid = float((hi + lo) / 2.0)
     center_m = translation_m + mid * closing_axis
-    return width_m, center_m
+    return width_m, center_m, n_dropped
+
+
+def _contiguous_extent(vals, gap):
+    """1D 값들(0 = grasp 중심)에서 중심 양쪽으로 바깥을 향해 훑으며, 처음 만나는 점부터 연속된
+    (간격 <= gap) 덩어리의 끝까지를 범위로 반환. 중심~첫 점 사이 빈 공간은 끊지 않음.
+    한쪽에 점이 없으면 반대쪽 덩어리만으로 범위를 정함. 반환 (lo, hi)."""
+    v = np.sort(np.asarray(vals, dtype=np.float64))
+
+    def run_end(s):  # s: 중심에서 바깥쪽으로 정렬된 거리(>=0)
+        if len(s) == 0:
+            return None, None
+        br = np.where(np.diff(s) > gap)[0]
+        return s[0], (s[br[0]] if len(br) else s[-1])
+
+    pos_first, pos_end = run_end(v[v >= 0])
+    neg_first, neg_end = run_end(-v[v < 0][::-1])
+    if pos_end is None:
+        return -neg_end, -neg_first
+    if neg_end is None:
+        return pos_first, pos_end
+    return -neg_end, pos_end
 
 
 # ==== DIAG HELPERS BEGIN ====
@@ -859,42 +941,118 @@ def _top_face_from_mask(pts_m, mask, h, band_m, min_top_points=8):
     return pts_m[sel].mean(axis=0), h_top, int(len(sel))
 
 
+def _match_clusters_1to1(front_items, view_clusters, max_dist_m):
+    """front 물체(center_uv 보유)와 시점 덩어리를 면내 중심 거리 오름차순으로 1:1 매칭(greedy).
+    front_items: [(front_idx, center_uv)]. 반환 {front_idx: (view_idx, 거리 m)}."""
+    pairs = []
+    for fi, fc in front_items:
+        for vi, vc in enumerate(view_clusters):
+            dist = float(np.linalg.norm(fc - vc["center_uv"]))
+            if dist <= max_dist_m:
+                pairs.append((dist, fi, vi))
+    pairs.sort()
+    used_f, used_v, out = set(), set(), {}
+    for dist, fi, vi in pairs:
+        if fi in used_f or vi in used_v:
+            continue
+        used_f.add(fi)
+        used_v.add(vi)
+        out[fi] = (vi, dist)
+    return out
+
+
+def _combine_object_shifts(vecs, max_spread_m):
+    """물체별 면내 이동 벡터(강체라면 전부 같아야 함)를 합침.
+    1개: 그대로. 2개: 서로 max_spread_m 이내면 평균, 아니면 어느 쪽이 틀렸는지 몰라 기각.
+    3개 이상: 성분별 중앙값에서 max_spread_m/2 넘게 먼 것 제외 후 2개 이상 남으면 평균.
+    반환 (벡터 또는 None, 사용한 인덱스 리스트, 최대 쌍간 거리 m)."""
+    V = np.asarray(vecs, dtype=np.float64)
+    if len(V) == 0:
+        return None, [], 0.0
+    spread = max((float(np.linalg.norm(V[a] - V[b])) for a in range(len(V)) for b in range(a + 1, len(V))),
+                 default=0.0)
+    if len(V) == 1:
+        return V[0], [0], spread
+    if spread <= max_spread_m:
+        return V.mean(axis=0), list(range(len(V))), spread
+    if len(V) == 2:
+        return None, [], spread
+    med = np.median(V, axis=0)
+    keep = [k for k in range(len(V)) if np.linalg.norm(V[k] - med) <= max_spread_m / 2.0]
+    if len(keep) < 2:
+        return None, [], spread
+    return V[keep].mean(axis=0), keep, spread
+
+
 def _multi_object_top_alignment(front_clusters, front_tops, pts_s, n0, d0, margin_m, band_m,
-                                max_dh_m, max_match_dist_m=0.05):
-    """물체가 여러 개일 때의 윗면 정렬. front의 물체 덩어리 각각을, 이 시점(pts_s, 이미 평면
-    보정까지 적용된 상태)에서 가장 가까운 면내 위치의 덩어리와 매칭해서 물체별 이동 벡터를
-    구하고 평균낸다. 한 물체가 이 시점에서 안 보이면(가려짐) 그 물체만 매칭에서 빠짐 -
-    단일 물체 가정과 달리 다른 물체가 보이면 그걸로 계속 정렬할 수 있음.
-    front_clusters/front_tops: front에서 미리 구해둔 [_find_clusters 결과], [해당 윗면] (같은 순서, 정렬 실패한 항목은 None).
-    반환: (d_top(면내 벡터, m) 또는 None, top_mm, 매칭 개수, 매칭+높이일치 개수, 총 매칭 물체 윗면 점 수)"""
+                                max_dh_m, max_match_dist_m=None, max_spread_m=None):
+    """물체가 여러 개일 때의 윗면 정렬. front의 물체 덩어리 각각을 이 시점(pts_s, 이미 평면 보정까지
+    적용된 상태)의 덩어리와 1:1로 매칭해서 물체별 이동 벡터를 구하고, 벡터끼리 일치하는지 확인한 뒤 합친다.
+    한 물체가 이 시점에서 안 보이면(가려짐) 그 물체만 빠짐.
+    front_clusters/front_tops: front의 [_find_clusters 결과], [해당 윗면] (같은 순서, 실패 항목은 None).
+    반환 dict: d_top(면내 벡터 m 또는 None), top_mm, n_matched, n_ok, n_top, per_obj(물체별 기록),
+               spread_mm, used(합치는 데 쓴 물체 번호), reason(기각 사유 또는 None)"""
+    max_match_dist_m = DEPTH_REFINE_MULTI_OBJ_MATCH_DIST_M if max_match_dist_m is None else max_match_dist_m
+    max_spread_m = DEPTH_REFINE_MULTI_OBJ_MAX_SPREAD_M if max_spread_m is None else max_spread_m
+    res = dict(d_top=None, top_mm=None, n_matched=0, n_ok=0, n_top=0, per_obj=[], spread_mm=None,
+               used=[], reason=None)
     hs = pts_s @ n0 + d0
     view_clusters = _find_clusters(pts_s, n0, d0, margin_m)
     if not view_clusters:
-        return None, None, 0, 0, 0
-    vecs, n_top_total, n_matched, n_ok = [], 0, 0, 0
-    for fc, ft in zip(front_clusters, front_tops):
+        res["reason"] = "이 시점에서 물체 덩어리 없음"
+        return res
+    e1, e2 = _plane_basis(n0)
+    items = [(k, fc["center_uv"]) for k, (fc, ft) in enumerate(zip(front_clusters, front_tops)) if ft is not None]
+    match = _match_clusters_1to1(items, view_clusters, max_match_dist_m)
+    vecs, owners, ntops = [], [], []
+    for k, (fc, ft) in enumerate(zip(front_clusters, front_tops)):
+        rec = dict(obj=k, n=fc["n"], match_mm=None, dh_mm=None, shift_uv_mm=None, status="front 윗면 없음")
+        res["per_obj"].append(rec)
         if ft is None:
             continue
-        dists = [float(np.linalg.norm(fc["center_uv"] - vc["center_uv"])) for vc in view_clusters]
-        j = int(np.argmin(dists))
-        if dists[j] > max_match_dist_m:
+        if k not in match:
+            rec["status"] = "매칭 안 됨(가려짐?)"
             continue
-        n_matched += 1
-        vt = _top_face_from_mask(pts_s, view_clusters[j]["mask"], hs, band_m)
+        vi, dist = match[k]
+        res["n_matched"] += 1
+        rec["match_mm"] = dist * 1000.0
+        vt = _top_face_from_mask(pts_s, view_clusters[vi]["mask"], hs, band_m)
         if vt is None:
+            rec["status"] = "시점 윗면 없음"
             continue
         c_top0, htop0, _ = ft
         c_topk, htopk, ntopk = vt
+        rec["dh_mm"] = (htopk - htop0) * 1000.0
         if abs(htopk - htop0) > max_dh_m:
+            rec["status"] = "높이 불일치"
             continue
-        n_ok += 1
-        n_top_total += ntopk
         dv = c_top0 - c_topk
-        vecs.append(dv - (dv @ n0) * n0)
+        dv = dv - (dv @ n0) * n0
+        rec["shift_uv_mm"] = (float(dv @ e1) * 1000.0, float(dv @ e2) * 1000.0)
+        rec["status"] = "사용 후보"
+        res["n_ok"] += 1
+        vecs.append(dv)
+        owners.append(k)
+        ntops.append(ntopk)
     if not vecs:
-        return None, None, n_matched, n_ok, n_top_total
-    d_top = np.mean(vecs, axis=0)
-    return d_top, float(np.linalg.norm(d_top) * 1000.0), n_matched, n_ok, n_top_total
+        res["reason"] = "높이까지 맞는 매칭 없음"
+        return res
+    d_top, used, spread = _combine_object_shifts(vecs, max_spread_m)
+    res["spread_mm"] = spread * 1000.0
+    res["used"] = [owners[u] for u in used]
+    for u, k in enumerate(owners):
+        if u not in used:
+            res["per_obj"][k]["status"] = "제외(다른 물체와 이동량 불일치)"
+        else:
+            res["per_obj"][k]["status"] = "사용"
+    if d_top is None:
+        res["reason"] = (f"물체별 이동량이 서로 {spread*1000:.1f}mm 다름(허용 {max_spread_m*1000:.0f}mm) - "
+                         "잘못된 매칭이 섞였을 수 있어 윗면 정렬 기각")
+        return res
+    res["d_top"] = d_top
+    res["top_mm"] = float(np.linalg.norm(d_top) * 1000.0)
+    res["n_top"] = int(sum(ntops[u] for u in used))
+    return res
 
 
 def refine_views_with_depth(clouds_c0_m, labels, log=print, colors_list=None):
@@ -1000,10 +1158,13 @@ def refine_views_with_depth(clouds_c0_m, labels, log=print, colors_list=None):
             # (b) 물체 윗면 정렬 - 높이가 front와 일치할 때만
             d_top, top_mm, dh_mm, ntop = None, None, None, 0
             n_match_obj = n_ok_obj = 0
+            mres = None
             if multi_obj:
-                d_top, top_mm, n_match_obj, n_ok_obj, ntop = _multi_object_top_alignment(
+                mres = _multi_object_top_alignment(
                     front_clusters, front_tops, pts_s, n0, d0, margin, band,
                     DEPTH_REFINE_MAX_TOP_DH_M)
+                d_top, top_mm, ntop = mres["d_top"], mres["top_mm"], mres["n_top"]
+                n_match_obj, n_ok_obj = mres["n_matched"], mres["n_ok"]
             else:
                 maskk, hk = _object_mask(pts_s, n0, d0, pivot, margin, radius)
                 topk = _top_face(pts_s, maskk, hk, band)
@@ -1046,8 +1207,17 @@ def refine_views_with_depth(clouds_c0_m, labels, log=print, colors_list=None):
                     + (f" (무늬 정렬은 {tex_mm:.1f}mm로 과대 - 안전장치로 기각됨)"
                        if method == "top" and tex_mm is not None else ""))
             if multi_obj:
-                log(f"         (물체 매칭: 전체 {n_obj}개 중 {n_match_obj}개 위치 매칭, "
-                    f"{n_ok_obj}개 높이 일치 -> 윗면 정렬에 사용)")
+                log(f"         (물체 매칭(1:1): 전체 {n_obj}개 중 {n_match_obj}개 위치 매칭, {n_ok_obj}개 높이 일치, "
+                    f"{len(mres['used'])}개 사용"
+                    + (f", 물체간 이동량 차 {mres['spread_mm']:.1f}mm" if mres["spread_mm"] is not None else "")
+                    + (f" - {mres['reason']}" if mres["reason"] else "") + ")")
+                for rec in mres["per_obj"]:
+                    sh = rec["shift_uv_mm"]
+                    m_s = "-" if rec["match_mm"] is None else f"{rec['match_mm']:.0f}mm"
+                    h_s = "-" if rec["dh_mm"] is None else f"{rec['dh_mm']:+.1f}mm"
+                    v_s = "-" if sh is None else f"({sh[0]:+.1f},{sh[1]:+.1f})mm"
+                    log(f"           물체#{rec['obj']}(점 {rec['n']}): 매칭거리 {m_s}, 윗면높이차 {h_s}, "
+                        f"이동(e1,e2) {v_s} -> {rec['status']}")
             elif d_top is None and dh_mm is not None:
                 log(f"         ! {lab}: 윗면 높이가 front와 {dh_mm:+.1f}mm 달라 윗면 기준 정렬은 쓰지 않음")
             if method is None:
@@ -1249,6 +1419,241 @@ def registration_residual_report(clouds_c0_m, colors_list, labels, log=print):
                 cd = "높이불일치"
         log(f"{lab:<8}{tex:>9}{cc_s:>6}{cd:>13}{sd:>11}{hd:>13}")
     log("  (cc 뒤 '?'는 무늬 상관이 약해 신뢰 낮음 / 윗면중심차 '높이불일치'는 윗면이 서로 다른 면이라 비교 불가)")
+
+
+def per_object_residual_report(clouds_c0_m, labels, infos=None, log=print):
+    """물체별 정합 잔차. 기존 [물체 일관성]/[정합 잔차]의 윗면중심차는 pivot 반경 안 점을 한 물체로 보는
+    단일 물체 지표라, 물체가 여럿이면 시점마다 보이는 물체/옆면 비율에 따라 중심이 흔들려 해석할 수 없음.
+    여기서는 front 물체 덩어리마다 각 시점 덩어리와 1:1 매칭해서 윗면 중심 면내 차이/높이 차이를 따로 봄.
+    독립성: 그 시점이 윗면 정렬(top)로 맞춰졌으면 같은 데이터로 잰 '수렴 확인'이고, 무늬 정렬(tex)/평면만
+    이면 독립 지표임 - 표에 방법을 같이 표시함. 기울어진 시점의 윗면은 모서리 쪽이 덜 보여 몇 mm 편향 있음."""
+    margin, band = DEPTH_REFINE_OBJ_MARGIN_M, DEPTH_REFINE_TOP_BAND_M
+    pts0 = clouds_c0_m[0]
+    n0, d0, _ = _oriented_plane(pts0)
+    fcl = _find_clusters(pts0, n0, d0, margin)
+    if not fcl:
+        log("\n[물체별 정합 잔차] front에서 물체 덩어리를 못 찾음 - 생략")
+        return
+    h0 = pts0 @ n0 + d0
+    ftops = [_top_face_from_mask(pts0, c["mask"], h0, band) for c in fcl]
+    e1, e2 = _plane_basis(n0)
+    log(f"\n[물체별 정합 잔차] front 물체 {len(fcl)}개, 각 시점과 1:1 매칭 (윗면 중심 면내 차 / 높이 차, mm)")
+    if len(fcl) > 1:
+        log("  (물체가 여럿이라 위 [물체 일관성]/[정합 잔차]의 중심·윗면중심차는 물체가 섞인 값 - 이 표를 볼 것)")
+    items = [(k, c["center_uv"]) for k, (c, t) in enumerate(zip(fcl, ftops)) if t is not None]
+    head = "".join(("물체#%d(점%d)" % (k, c["n"])).rjust(20) for k, c in enumerate(fcl))
+    log(f"{'시점':<8}{'정렬':<7}{head}")
+    for i in range(1, len(clouds_c0_m)):
+        pts = clouds_c0_m[i]
+        method = (infos[i] or {}).get("method") if infos else None
+        hs = pts @ n0 + d0
+        vcl = _find_clusters(pts, n0, d0, margin)
+        match = _match_clusters_1to1(items, vcl, DEPTH_REFINE_MULTI_OBJ_MATCH_DIST_M) if vcl else {}
+        cells = []
+        for k, ft in enumerate(ftops):
+            if ft is None:
+                cells.append("front윗면없음")
+                continue
+            if k not in match:
+                cells.append("안보임")
+                continue
+            vt = _top_face_from_mask(pts, vcl[match[k][0]]["mask"], hs, band)
+            if vt is None:
+                cells.append("윗면없음")
+                continue
+            dv = vt[0] - ft[0]
+            dh = (vt[1] - ft[1]) * 1000.0
+            dl = float(np.linalg.norm(dv - (dv @ n0) * n0)) * 1000.0
+            cells.append(f"{dl:.1f} / {dh:+.1f}" + ("" if abs(dh) <= DEPTH_REFINE_MAX_TOP_DH_M * 1000 else "(높이X)"))
+        mlab = {"tex": "무늬", "top": "윗면*", None: "평면만"}.get(method, str(method))
+        log(f"{labels[i]:<8}{mlab:<7}" + "".join(f"{c:>20}" for c in cells))
+    log("  ('윗면*'는 이 값으로 정렬한 시점이라 독립 지표 아님 / '(높이X)'는 다른 면을 윗면으로 잡은 것 - 면내 차 무의미)")
+
+
+def compose_view_to_c0(T_c0_ck_mm, info):
+    """시점 k 카메라 좌표(m) -> 최종(보정 후) front 좌표(m) 4x4.
+    = depth 보정 B(p' = R(p - pivot) + pivot + dz*n0 + d_apply) @ 캘리브 T_c0_ck(이동 mm -> m).
+    info가 없거나 보정이 적용되지 않은 시점(R 없음)은 B = I."""
+    A = np.eye(4)
+    T = np.asarray(T_c0_ck_mm, dtype=np.float64)
+    A[:3, :3] = T[:3, :3]
+    A[:3, 3] = T[:3, 3] / 1000.0
+    B = np.eye(4)
+    if info and info.get("R") is not None:
+        R = np.asarray(info["R"], dtype=np.float64)
+        pivot = np.asarray(info["pivot"], dtype=np.float64)
+        n0 = np.asarray(info["n0"], dtype=np.float64)
+        B[:3, :3] = R
+        B[:3, 3] = pivot - R @ pivot + float(info["dz_m"]) * n0 + np.asarray(info["d_apply"], dtype=np.float64)
+    return B @ A
+
+
+def carve_free_space(clouds_c0_m, depth_list, K_list, M_list, depth_tol_m=None, lateral_tol_m=None,
+                     min_votes=None):
+    """자유공간 카빙. clouds_c0_m[i]: 시점 i 점(최종 front 좌표, m). depth_list[j]: 시점 j depth(m, 무효=0,
+    엣지필터로 뺀 픽셀도 0으로 넣을 것 - 불확실한 픽셀은 근거로 안 씀). K_list[j]: dict fx,fy,cx,cy.
+    M_list[j]: 시점 j 카메라 -> front 4x4(compose_view_to_c0). depth가 None인 시점은 판정에 안 씀.
+    점 p(시점 i)를 시점 j(!= i)로 투영해서, 투영 픽셀 주변(lateral_tol_m 반경에 해당하는 창) 유효 depth의
+    최솟값(= 그 근처에서 j가 본 가장 가까운 표면)이 p보다 depth_tol_m 넘게 멀면 'j가 p를 관통해서 봤다'로
+    한 표. 표가 min_votes 이상이면 제거.
+    반환 (keep 마스크 리스트, votes[i][j] 제거 기여 행렬(첫 관통 시점 기준이 아니라 표 수))."""
+    depth_tol_m = CARVE_DEPTH_TOL_M if depth_tol_m is None else depth_tol_m
+    lateral_tol_m = CARVE_LATERAL_TOL_M if lateral_tol_m is None else lateral_tol_m
+    min_votes = CARVE_MIN_VOTES if min_votes is None else min_votes
+    nv = len(clouds_c0_m)
+    votes = [np.zeros(len(c), dtype=np.int32) for c in clouds_c0_m]
+    contrib = np.zeros((nv, nv), dtype=np.int64)
+    BIG = 1.0e3
+    for j in range(nv):
+        D = depth_list[j]
+        if D is None:
+            continue
+        D = np.asarray(D, dtype=np.float32)
+        valid = D > 0
+        if not valid.any():
+            continue
+        K = K_list[j]
+        z_ref = float(np.median(D[valid]))
+        r = int(np.ceil(K["fx"] * lateral_tol_m / max(z_ref, 1e-3)))
+        Dm = np.where(valid, D, BIG).astype(np.float32)
+        if r > 0:
+            Dm = cv2.erode(Dm, np.ones((2 * r + 1, 2 * r + 1), np.uint8))
+        Minv = np.linalg.inv(np.asarray(M_list[j], dtype=np.float64))
+        H, W = D.shape
+        for i in range(nv):
+            if i == j or len(clouds_c0_m[i]) == 0:
+                continue
+            q = clouds_c0_m[i] @ Minv[:3, :3].T + Minv[:3, 3]
+            z = q[:, 2]
+            front = z > 0.05
+            u = np.full(len(q), -1, dtype=np.int64)
+            v = np.full(len(q), -1, dtype=np.int64)
+            u[front] = np.round(K["fx"] * q[front, 0] / z[front] + K["cx"]).astype(np.int64)
+            v[front] = np.round(K["fy"] * q[front, 1] / z[front] + K["cy"]).astype(np.int64)
+            inb = front & (u >= 0) & (u < W) & (v >= 0) & (v < H)
+            idx = np.where(inb)[0]
+            dmin = Dm[v[idx], u[idx]]
+            hit = (dmin < BIG * 0.5) & (dmin > z[idx] + depth_tol_m)
+            votes[i][idx[hit]] += 1
+            contrib[i, j] += int(hit.sum())
+    keep = [vt < min_votes for vt in votes]
+    return keep, contrib
+
+
+def assign_points_to_objects(cloud_pts_m, query_pts_m, max_dist_m=None, margin_m=None):
+    """점군에서 테이블 위 물체 덩어리를 찾고(_find_clusters), query 점마다 가장 가까운 덩어리 번호를 줌
+    (가장 가까운 덩어리 점까지 max_dist_m 넘으면 -1). 반환 (번호 배열, 덩어리 수)."""
+    from scipy.spatial import cKDTree
+    max_dist_m = GRASP_OBJECT_ASSIGN_DIST_M if max_dist_m is None else max_dist_m
+    margin_m = DEPTH_REFINE_OBJ_MARGIN_M if margin_m is None else margin_m
+    q = np.asarray(query_pts_m, dtype=np.float64).reshape(-1, 3)
+    ids = np.full(len(q), -1, dtype=np.int64)
+    try:
+        n, d, _ = _oriented_plane(cloud_pts_m)
+    except Exception:
+        return ids, 0
+    cl = _find_clusters(cloud_pts_m, n, d, margin_m)
+    if not cl or len(q) == 0:
+        return ids, len(cl)
+    best = np.full(len(q), np.inf)
+    for k, c in enumerate(cl):
+        dist, _ = cKDTree(cloud_pts_m[c["mask"]]).query(q)
+        better = (dist < best) & (dist <= max_dist_m)
+        ids[better] = k
+        best = np.where(better, dist, best)
+    return ids, len(cl)
+
+
+def pick_candidates_per_object(cands, max_total, per_object):
+    """cands: score 내림차순 dict 리스트('obj' 키, -1 = 소속 없음). 물체별로 먼저 per_object개씩
+    (물체 순서는 그 물체 최고 score 순) 보장하고 남는 자리는 score 순으로 채움. 결과는 score 내림차순."""
+    chosen, count = [], {}
+    for c in cands:
+        if len(chosen) >= max_total:
+            break
+        o = c.get("obj", -1)
+        if o >= 0 and count.get(o, 0) < per_object:
+            chosen.append(c)
+            count[o] = count.get(o, 0) + 1
+    for c in cands:
+        if len(chosen) >= max_total:
+            break
+        if not any(c is x for x in chosen):
+            chosen.append(c)
+    chosen.sort(key=lambda c: -c["score"])
+    return chosen
+
+
+def _gripper_boxes_local():
+    """TCP 좌표계(mm) 박스 리스트: (이름, 중심(3,), 반치수(3,), 종류 'finger'|'body')."""
+    fb = GRIPPER_FINGER_BOX
+    half_open = GRIPPER_MAX_OPENING_MM / 2.0
+    xc = half_open + fb["thickness_mm"] / 2.0
+    boxes = []
+    for sgn, nm in ((1.0, "finger+"), (-1.0, "finger-")):
+        boxes.append((nm, np.array([sgn * xc, 0.0, -fb["length_mm"] / 2.0]),
+                      np.array([fb["thickness_mm"] / 2.0, fb["half_depth_mm"], fb["length_mm"] / 2.0]), "finger"))
+    for nm, c, h in GRIPPER_BODY_BOXES:
+        boxes.append((nm, np.asarray(c, dtype=float), np.asarray(h, dtype=float), "body"))
+    return boxes
+
+
+def gripper_clearance(R_base, tcp_base_mm, cloud_base_mm=None, table_plane=None, sweep_dir=None,
+                      sweep_mm=0.0, step_mm=None):
+    """그리퍼 손가락/몸체/카메라 박스를 최종 TCP 자세(R_base 열 = 로봇 TCP X,Y,Z, Z = 접근 방향)에 놓고
+    sweep_dir(단위벡터, 베이스) 방향으로 0~sweep_mm까지 쓸면서 간섭 검사.
+      - table_plane=(n(3,), d_mm): 높이 h = n.p + d (mm, 위가 +). 몸체 박스 꼭짓점은 h >=
+        GRIPPER_TABLE_CLEARANCE_MM. 손가락 꼭짓점은 테이블면 아래로 못 가되, TCP 자체가 기존 Z 하한
+        클리핑으로 테이블면보다 낮으면 그 높이까지는 허용(수직 파지는 예전과 동일, 기울면 손가락 모서리가
+        TCP보다 내려가는 만큼 걸러짐). 평면 추정 차이 1mm 여유.
+      - cloud_base_mm: 박스 안 점이 GRIPPER_CLOUD_MIN_POINTS 이상이면 간섭. 손가락은 테이블 높이
+        GRIPPER_FINGER_IGNORE_BELOW_MM 이하 점은 무시(테이블은 평면 검사가 담당). 두 손가락 사이 공간
+        (물체가 들어갈 자리)은 박스에 포함 안 됨.
+    반환 (통과 여부, 사유 문자열 또는 None)."""
+    step_mm = GRIPPER_SWEEP_STEP_MM if step_mm is None else step_mm
+    R = np.asarray(R_base, dtype=np.float64)
+    tcp = np.asarray(tcp_base_mm, dtype=np.float64)
+    offs = [0.0]
+    if sweep_dir is not None and sweep_mm > 0:
+        offs = list(np.arange(0.0, sweep_mm + 1e-6, step_mm))
+    sd = np.zeros(3) if sweep_dir is None else np.asarray(sweep_dir, dtype=np.float64)
+    corners_unit = np.array([[sx, sy, sz] for sx in (-1, 1) for sy in (-1, 1) for sz in (-1, 1)], dtype=float)
+    boxes = _gripper_boxes_local()
+
+    if table_plane is not None:
+        n, d = np.asarray(table_plane[0], dtype=np.float64), float(table_plane[1])
+        finger_lim = min(float(tcp @ n + d), 0.0) - 1.0
+        for nm, c, h, kind in boxes:
+            pts = (c + corners_unit * h) @ R.T + tcp    # 스윕은 위로(또는 뒤로)만 가므로 최종 자세가 최저
+            hmin = float((pts @ n + d).min())
+            lim = GRIPPER_TABLE_CLEARANCE_MM if kind == "body" else finger_lim
+            if hmin < lim - 1e-6:
+                return False, f"{nm}이(가) 테이블 평면 {hmin:.0f}mm(허용 {lim:.0f}mm 이상)"
+
+    if cloud_base_mm is not None and len(cloud_base_mm) > 0:
+        P = np.asarray(cloud_base_mm, dtype=np.float64)
+        reach = float(max(np.linalg.norm(np.abs(c) + h) for _, c, h, _ in boxes)) + (max(offs) if offs else 0.0)
+        near = P[np.linalg.norm(P - tcp, axis=1) <= reach + 5.0]
+        if len(near) == 0:
+            return True, None
+        hts = (near @ np.asarray(table_plane[0]) + float(table_plane[1])) if table_plane is not None else None
+        for o in offs:
+            local = (near - (tcp + o * sd)) @ R          # 베이스 -> TCP 좌표계
+            for nm, c, h, kind in boxes:
+                inside = np.all(np.abs(local - c) <= h, axis=1)
+                if kind == "finger" and hts is not None:
+                    inside &= hts > GRIPPER_FINGER_IGNORE_BELOW_MM
+                cnt = int(inside.sum())
+                if cnt >= GRIPPER_CLOUD_MIN_POINTS:
+                    where = "최종 자세" if o == 0 else f"접근 경로 +{o:.0f}mm"
+                    return False, f"{nm}이(가) 점군 {cnt}점과 간섭({where})"
+    return True, None
+
+
+def approach_tilt_deg(R_base):
+    """로봇 TCP 접근축(R_base 3번째 열)과 월드 -Z(수직 하강) 사이 각도(도). 0 = 수직, 90 = 수평."""
+    a = np.asarray(R_base, dtype=np.float64)[:, 2]
+    return float(np.degrees(np.arccos(np.clip(-a[2] / max(np.linalg.norm(a), 1e-12), -1.0, 1.0))))
 
 
 def camera_range_report(T_c0_ck_list, pts0_m, labels, zmin_mm_list=None, log=print):
@@ -1562,6 +1967,9 @@ class GraspNetLiveNode(Node):
         except Exception as e:
             self.get_logger().warn(f"엣지필터 손실 진단 실패({e})")
         valid_mask = valid_mask & (~edge_mask)
+        # 자유공간 카빙 근거용: 이번 캡처에 실제로 쓴 depth(m, 엣지필터로 뺀 불확실 픽셀 = 0)와 intrinsics
+        self._last_capture_depth_m = np.where(valid_mask, depth / 1000.0, 0.0).astype(np.float32)
+        self._last_capture_K = dict(_ki)
 
         cloud_valid = cloud[valid_mask]
         color_valid = color[valid_mask]
@@ -1823,6 +2231,33 @@ class GraspNetLiveNode(Node):
         end_points, cloud_o3d = self._finalize_end_points(merged_cam0_pts_m, merged_colors_final)
         self._run_grasp_inference(end_points, cloud_o3d, table_cam_mm0)
 
+    def _carve_views(self, clouds, colors, depths, Ks, T_list, infos, labels, dbg_dir):
+        """carve_free_space 실행 + 시점별 제거 통계 출력 + 제거된 점을 시점 색으로 저장(carved_viewcolored.ply).
+        통계의 행 = 허공 점을 '만든' 시점, 열 = 그걸 관통해서 본 시점 - 어느 시점이 허공 점을 만드는지 바로 보임."""
+        nv = len(clouds)
+        usable = [d is not None and k is not None for d, k in zip(depths, Ks)]
+        if sum(usable) < 2:
+            self.get_logger().warn("[자유공간 카빙] depth가 저장된 시점이 2개 미만 - 건너뜀")
+            return clouds, colors
+        M_list = [compose_view_to_c0(T_list[i], infos[i] if infos else None) for i in range(nv)]
+        keep, contrib = carve_free_space(clouds, [d if u else None for d, u in zip(depths, usable)],
+                                         Ks, M_list)
+        print(f"\n[자유공간 카빙] 다른 시점이 관통해서 본 점 제거 (깊이여유 {CARVE_DEPTH_TOL_M*1000:.0f}mm, "
+              f"옆여유 {CARVE_LATERAL_TOL_M*1000:.0f}mm, {CARVE_MIN_VOTES}표 이상)")
+        print("  행=점을 만든 시점, 열=관통 확인한 시점(표 수, 한 점이 여러 시점에 겹쳐 셀 수 있음)")
+        print(f"{'시점':<8}{'점수':>7}{'제거':>7}{'비율':>7}   " + "".join(f"{l:>8}" for l in labels))
+        for i in range(nv):
+            nrm = int((~keep[i]).sum())
+            pct = 100.0 * nrm / max(len(clouds[i]), 1)
+            print(f"{labels[i]:<8}{len(clouds[i]):>7}{nrm:>7}{pct:>6.1f}%   "
+                  + "".join(f"{int(contrib[i, j]):>8}" for j in range(nv)))
+        if dbg_dir is not None:
+            self._save_debug_clouds(dbg_dir, [c[~k] for c, k in zip(clouds, keep)],
+                                    [c[~k] for c, k in zip(colors, keep)], labels, "carved")
+            print(f"  제거된 점: {os.path.join(dbg_dir, 'carved_viewcolored.ply')} (시점 색: front 회색, az0 빨강, "
+                  "az90 초록, az180 파랑, az270 주황)")
+        return [c[k] for c, k in zip(clouds, keep)], [c[k] for c, k in zip(colors, keep)]
+
     def capture_fixed_views_and_run_inference(self):
         """F키: look-at 궤도 계산 없이, W키로 저장해둔 5개의 완전히 고정된 관절각
         웨이포인트(FIXED_VIEW_NAMES)만 순서대로 오가며 다중시점을 합쳐 GraspNet에 넣음.
@@ -1864,6 +2299,8 @@ class GraspNetLiveNode(Node):
 
         merged_c0_points = [cloud0]  # 모두 front(c0) 카메라 좌표계, m 단위로 누적
         merged_colors = [color0]
+        view_depths = [getattr(self, "_last_capture_depth_m", None)]   # 자유공간 카빙용(시점별 depth, K)
+        view_Ks = [getattr(self, "_last_capture_K", None)]
         view_labels = ["front"]
         cam_T_list = [np.eye(4)]     # 시점별 T_c0_ck(mm) - 촬영거리 리포트용
         zmin_list = [float(np.percentile(cloud0[:, 2], 0.5)) * 1000.0]   # 측정된 최소 유효 z(mm)
@@ -1916,6 +2353,8 @@ class GraspNetLiveNode(Node):
             pts_c0_mm = (T_c0_ck[:3, :3] @ pts_mm.T).T + T_c0_ck[:3, 3]
             merged_c0_points.append(pts_c0_mm / 1000.0)
             merged_colors.append(color_i)
+            view_depths.append(getattr(self, "_last_capture_depth_m", None))
+            view_Ks.append(getattr(self, "_last_capture_K", None))
             view_labels.append(name)
             cam_T_list.append(T_c0_ck)
             zmin_list.append(float(np.percentile(cloud_i[:, 2], 0.5)) * 1000.0)
@@ -1973,6 +2412,19 @@ class GraspNetLiveNode(Node):
             registration_residual_report(merged_c0_points, merged_colors, view_labels, log=print)
         except Exception as e:
             self.get_logger().warn(f"정합 잔차 리포트 실패({e})")
+        try:
+            per_object_residual_report(merged_c0_points, view_labels, _refine_infos, log=print)
+        except Exception as e:
+            self.get_logger().warn(f"물체별 정합 잔차 리포트 실패({e})")
+
+        # --- 3.6) 자유공간 카빙: 다른 시점이 '관통해서 본' 허공 점 제거 ---
+        if FREE_SPACE_CARVE and len(merged_c0_points) >= 2:
+            try:
+                merged_c0_points, merged_colors = self._carve_views(
+                    merged_c0_points, merged_colors, view_depths, view_Ks, cam_T_list, _refine_infos,
+                    view_labels, dbg_dir)
+            except Exception as e:
+                self.get_logger().warn(f"자유공간 카빙 실패({e}) - 카빙 없이 진행")
 
         # --- 4) 정합(voxel 다운샘플) - front(c0) 카메라 좌표계에서 바로 수행, 왕복 변환 없음 ---
         all_c0_points = np.concatenate(merged_c0_points, axis=0)
@@ -2332,23 +2784,43 @@ class GraspNetLiveNode(Node):
         # 대신 이 배열을 _select_and_log_grasp와 시각화 쪽에 명시적으로 넘겨서 그쪽에서 쓰게 함
         # (gg 자체는 안 건드림 - 안전하지만, 그 대신 두 곳 모두에서 이 배열을 참조해야 함).
         recentered_centers_m = np.array(gg.translations, dtype=np.float64).copy()
-        for i in range(min(len(gg), GRASP_LOG_TOP_K)):
+        # 2026-09-29: 실측 폭을 상위 K개가 아니라 전부 잼(출력만 상위 K개). grasp 주변 점만 KD-tree로 잘라서 계산.
+        from scipy.spatial import cKDTree
+        tree = cKDTree(cloud_points_m)
+        crop_r = float(np.linalg.norm([WIDTH_MEASURE_APPROACH_RANGE_M, WIDTH_MEASURE_CLOSING_AXIS_RANGE_M,
+                                       WIDTH_MEASURE_THIRD_AXIS_RANGE_M])) + 1e-3
+        n_meas_fail = 0
+        for i in range(len(gg)):
             t = gg.translations[i]
+            near = cloud_points_m[tree.query_ball_point(t, crop_r)]
+            w_meas_m, center_m, n_drop = measure_grasp_width_m(near, t, gg.rotation_matrices[i])
+            if w_meas_m is None:
+                n_meas_fail += 1
+            else:
+                measured_widths_mm[i] = w_meas_m * 1000.0
+                recentered_centers_m[i] = center_m
+            if i >= GRASP_LOG_TOP_K:
+                continue
             w_net_mm = gg.widths[i] * 1000.0
-            w_meas_m, center_m = measure_grasp_width_m(cloud_points_m, t, gg.rotation_matrices[i])
             w_meas_str = f"{w_meas_m*1000:.1f}mm" if w_meas_m is not None else "측정불가"
             recenter_str = ""
             if w_meas_m is not None:
-                measured_widths_mm[i] = w_meas_m * 1000.0
                 recenter_mm = float(np.linalg.norm(center_m - t) * 1000.0)
-                recentered_centers_m[i] = center_m
                 if recenter_mm > 0.5:
                     recenter_str = f"  center보정={recenter_mm:.1f}mm"
+                if n_drop > 0:
+                    recenter_str += f"  떨어진점 {n_drop}개 제외"
             over_limit = " [폭초과]" if (w_meas_m is not None and w_meas_m * 1000.0 > GRIPPER_MAX_OPENING_MM) else ""
             print(f"  grasp[{i:2d}] score={gg.scores[i]:.3f}  "
                   f"pos=(x={t[0]:+.3f}, y={t[1]:+.3f}, z={t[2]:+.3f})  "
                   f"width(네트워크)={w_net_mm:.1f}mm  width(실측)={w_meas_str}{over_limit}{recenter_str}")
+        print(f"  (실측 폭: 전체 {len(gg)}개 중 {len(gg) - n_meas_fail}개 성공, 실패 {n_meas_fail}개는 네트워크 폭으로 대체)")
 
+        # 물체별 소속 - 후보를 물체별로 고르게 보여주기 위함
+        obj_ids, n_objs = assign_points_to_objects(cloud_points_m, recentered_centers_m)
+        if n_objs > 1:
+            per = [int((obj_ids == k).sum()) for k in range(n_objs)]
+            print(f"  (물체 {n_objs}개 감지 - 물체별 grasp 수 {per}, 소속 없음 {int((obj_ids < 0).sum())}개)")
 
         # --- Festo 그리퍼 폭 필터(실측값 기준) + 수직 접근 게이트 + 로봇 베이스 좌표 변환 ---
         # 실측 실패한 항목(뒤쪽 순위, GRASP_LOG_TOP_K 밖 등)은 네트워크 값으로 폴백하되
@@ -2363,7 +2835,8 @@ class GraspNetLiveNode(Node):
         else:
             # valid_idx는 gg가 이미 score 내림차순 정렬된 상태라 그 순서 그대로 유지됨
             candidates = self._select_and_log_grasp(
-                gg, valid_idx, table_centroid_cam_mm, widths_for_filter_mm, recentered_centers_m)
+                gg, valid_idx, table_centroid_cam_mm, widths_for_filter_mm, recentered_centers_m,
+                cloud_points_m=cloud_points_m, obj_ids=obj_ids)
 
         # 시각화가 네트워크 원본 width로 그려지면 실제보다 훨씬 커 보임(실측 대비
         # 1.5~1.7배 과대예측 확인됨) - 실행 후보 판단에 쓰는 실측값으로 grasp_group
@@ -2440,22 +2913,22 @@ class GraspNetLiveNode(Node):
         self._confirm_and_pick_place(c["x"], c["y"], c["z"], c["rz"], c["ry"], c["rx"])
 
     def _select_and_log_grasp(self, gg, valid_idx, table_centroid_cam_mm, widths_for_filter_mm,
-                              centers_for_grasp_m=None):
-        """폭 필터를 통과한 후보들을 score 순으로 훑으면서, 수직 접근+Z안전을 모두
-        통과한 후보를 최대 MAX_CANDIDATES_TO_OFFER개까지 모아 딕셔너리 리스트로
-        반환 (score 내림차순). 실행할 후보를 1등으로 자동 확정하지 않고, 어느 걸
-        시도할지는 run_inference()에서 사람이 직접 고름 - 1등이 Unreachable 등으로
-        실패하면 다음 후보로 넘어가 볼 수 있게. 통과 후보가 하나도 없으면 None.
+                              centers_for_grasp_m=None, cloud_points_m=None, obj_ids=None):
+        """폭 필터를 통과한 후보들을 score 순으로 훑으면서 접근 기울기 + 그리퍼 몸체 간섭 + Z안전을
+        통과한 후보를 모으고, 물체별로 MAX_CANDIDATES_PER_OBJECT개씩 먼저 자리를 보장해서 최대
+        MAX_CANDIDATES_TO_OFFER개를 딕셔너리 리스트로 반환 (score 내림차순). 실행할 후보는 사람이 고름 -
+        1등이 Unreachable 등으로 실패하면 다음 후보로 넘어가 볼 수 있게. 통과 후보가 없으면 None.
         여기서는 로봇에 명령을 보내지 않음.
 
-        centers_for_grasp_m: measure_grasp_width_m로 재조정한 grasp 중심(카메라, m,
-        gg와 같은 순서). None이거나 그 인덱스가 배열 범위 밖이면 gg.translations[idx](GraspNet
-        원본)를 그대로 씀 - 폭 실측이 상위 GRASP_LOG_TOP_K개까지만 되는 것과 같은 이유(그 밖은
-        네트워크 폭으로 폴백하듯, 중심도 원본으로 폴백).
+        centers_for_grasp_m: measure_grasp_width_m로 재조정한 grasp 중심(카메라, m, gg와 같은 순서).
+        None이거나 범위 밖이면 gg.translations[idx](GraspNet 원본)를 씀.
+        cloud_points_m: 카메라 좌표계 점군(m) - 테이블 평면 추정과 몸체 간섭 검사에 씀(None이면 둘 다 생략,
+        테이블 평면은 table_centroid 높이로 대체).
+        obj_ids: grasp별 물체 번호(assign_points_to_objects, -1 = 소속 없음).
 
-        옆에서 접근해야 하는 grasp만 있는 경우(수직 후보가 하나도 없음) -
-        경로 계획이 없는 지금 구조에선 실행하지 않고 로그만 남김. 이건
-        나중에 Move/Push 로직이 붙을 자리 (지금은 미구현)."""
+        2026-09-29: 오일러 Ry/Rx 게이트 -> 접근축 기울기(MAX_APPROACH_TILT_DEG) + gripper_clearance로 교체.
+        평행 그리퍼의 두 대칭 표현(접근축 기준 180도 회전)은 손목 카메라가 반대편에 오므로, 둘 다 간섭을
+        검사해서 통과한 것 중 현재 Rz와 가까운 쪽을 씀(예전엔 Rz만 보고 골랐음)."""
         if self.cam_base is None or self.robot is None:
             self.get_logger().info(
                 "(좌표변환 비활성 상태 - camera_base_transform/로봇 연결 확인 필요)")
@@ -2479,10 +2952,28 @@ class GraspNetLiveNode(Node):
             table_base_mm = self.cam_base.camera_point_to_base(table_centroid_cam_mm, robot_pose)
             table_base_z_mm = table_base_mm[2]
 
-        # 1등만 강제로 고르지 않고, 폭+수직 게이트+Z안전 다 통과한 후보를
-        # score 순서 그대로 최대 MAX_CANDIDATES_TO_OFFER개까지 모아서 반환.
-        # 어느 걸 실제로 시도할지는 run_inference()에서 사람이 직접 고름 -
-        # 1등이 Unreachable 등으로 실패하면 2등/3등으로 넘어가 볼 수 있게.
+        # 몸체 간섭 검사용: 점군/테이블 평면을 베이스 좌표(mm)로
+        cloud_base_mm, table_plane_base = None, None
+        if cloud_points_m is not None and len(cloud_points_m) > 0:
+            cloud_base_mm = (np.asarray(cloud_points_m) * 1000.0) @ T_bc[:3, :3].T + T_bc[:3, 3]
+            try:
+                n_c, d_c, _ = _oriented_plane(np.asarray(cloud_points_m))
+                n_b = T_bc[:3, :3] @ n_c
+                d_b = d_c * 1000.0 - float(n_b @ T_bc[:3, 3])
+                if n_b[2] < 0.9:
+                    self.get_logger().warn(f"테이블 법선(베이스)이 수직과 {np.degrees(np.arccos(np.clip(n_b[2], -1, 1))):.0f}도 "
+                                           "어긋남 - 평면 추정 의심, 테이블 높이 기준으로 대체")
+                else:
+                    table_plane_base = (n_b, d_b)
+            except Exception as e:
+                self.get_logger().warn(f"테이블 평면 추정 실패({e})")
+        if table_plane_base is None and table_base_z_mm is not None:
+            table_plane_base = (np.array([0.0, 0.0, 1.0]), -float(table_base_z_mm))
+        if GRIPPER_CLEARANCE_CHECK and not GRIPPER_GEOMETRY_MEASURED:
+            self.get_logger().warn("[몸체 간섭] 그리퍼/카메라 치수가 자리표시값임(GRIPPER_GEOMETRY_MEASURED=False) - "
+                                   "실측해서 GRIPPER_BODY_BOXES를 고치기 전까지 간섭 판정은 참고용")
+        sweep_mm = LIFT_HEIGHT_MM if GRIPPER_SWEEP_MODE in ("world_z", "approach") else 0.0
+
         # 축 관례 재배치 행렬: GraspNet의 R_cam 열은 (0=접근, 1=닫힘, 2=제3축) 순서인데,
         # 실제 로봇 TCP는 (로컬 X=닫힘, 로컬 Z=접근, settool_gripper.py의 146mm가
         # Z축 방향이라는 사실 + 2026-09 실측으로 로컬 X가 닫히는 방향임을 확인)
@@ -2494,10 +2985,21 @@ class GraspNetLiveNode(Node):
                                      [1, 0, 0],
                                      [0, 1, 0]], dtype=float)
 
-        candidates = []
-        rejected_orientation = 0
+        def _angdiff(a, b):
+            return abs(((a - b + 180) % 360) - 180)
+
+        passing = []
+        rej = {"tilt": 0, "clearance": 0, "z_abs": 0}
+        rej_examples = []
+        current_rz = robot_pose[3]
+        # 간섭 검사 비용 제한: 물체(소속 없음 포함)마다 통과 후보가 MAX_CANDIDATES_TO_OFFER개 모이면 그 물체의
+        # 나머지는 건너뜀. 전체 개수로 끊으면 점수 높은 물체가 자리를 다 채워 작은 물체는 검사조차 못 받음.
+        per_obj_pass = {}
 
         for idx in valid_idx:
+            obj = int(obj_ids[idx]) if obj_ids is not None and idx < len(obj_ids) else -1
+            if per_obj_pass.get(obj, 0) >= MAX_CANDIDATES_TO_OFFER:
+                continue
             if centers_for_grasp_m is not None and idx < len(centers_for_grasp_m):
                 t_cam_m = centers_for_grasp_m[idx]
             else:
@@ -2508,28 +3010,9 @@ class GraspNetLiveNode(Node):
             R_cam_robot_axes = R_cam @ AXIS_REMAP_PERM  # GraspNet 축 -> 로봇 TCP 축 순서로 재배치
             R_base = T_bc[:3, :3] @ R_cam_robot_axes
 
-            # 평행 그리퍼는 닫히는 축(로봇 로컬 X,Y)을 둘 다 반대 부호로 뒤집어도
-            # 물리적으로 동일한 파지가 됨(대칭) - GraspNet이 이 둘 중 아무거나
-            # 하나를 내놓기 때문에, 매번 180도 가까이 도는 표현이 뽑힐 수 있음.
-            # 두 표현을 다 계산해서, 현재 로봇 Rz와 더 가까운(=덜 도는) 쪽을 채택.
-            R_base_alt = R_base @ np.diag([-1.0, -1.0, 1.0])
-            rz1, ry1, rx1 = rotation_matrix_to_zyx_deg(R_base)
-            rz2, ry2, rx2 = rotation_matrix_to_zyx_deg(R_base_alt)
-
-            def _angdiff(a, b):
-                return abs(((a - b + 180) % 360) - 180)
-
-            current_rz = robot_pose[3]
-            if _angdiff(rz1, current_rz) <= _angdiff(rz2, current_rz):
-                rz, ry, rx = rz1, ry1, rx1
-            else:
-                rz, ry, rx = rz2, ry2, rx2
-
-            is_vertical = (abs(ry) <= ORIENTATION_RY_TOL_DEG and
-                           abs(((rx - ORIENTATION_RX_TARGET_DEG + 180) % 360) - 180)
-                           <= ORIENTATION_RX_TOL_DEG)
-            if not is_vertical:
-                rejected_orientation += 1
+            tilt = approach_tilt_deg(R_base)
+            if tilt > MAX_APPROACH_TILT_DEG:
+                rej["tilt"] += 1
                 continue
 
             # --- TCP 삽입 깊이 보정: 월드 Z가 아니라 이 후보의 실제 접근축
@@ -2545,20 +3028,51 @@ class GraspNetLiveNode(Node):
                     z_final = z_floor
                     floor_clipped = True
             if z_final < TABLE_SAFE_MIN_Z_MM:
+                rej["z_abs"] += 1
                 continue  # 이 후보는 절대 하한 위반 - 후보 목록에서 아예 제외
+            tcp = np.array([x_final, y_final, z_final])
 
-            candidates.append({
+            # 평행 그리퍼는 닫히는 축(로봇 로컬 X,Y)을 둘 다 반대 부호로 뒤집어도
+            # 물리적으로 동일한 파지가 됨(대칭) - 두 표현 중 간섭 없는 것, 그중 현재 Rz와 가까운 쪽 채택.
+            reps = []
+            for Rb in (R_base, R_base @ np.diag([-1.0, -1.0, 1.0])):
+                rz_, ry_, rx_ = rotation_matrix_to_zyx_deg(Rb)
+                ok, why = True, None
+                if GRIPPER_CLEARANCE_CHECK:
+                    if GRIPPER_SWEEP_MODE == "world_z":
+                        sdir = np.array([0.0, 0.0, 1.0])
+                    elif GRIPPER_SWEEP_MODE == "approach":
+                        sdir = -Rb[:, 2]
+                    else:
+                        sdir = None
+                    ok, why = gripper_clearance(Rb, tcp, cloud_base_mm, table_plane_base, sdir, sweep_mm)
+                reps.append((ok, why, _angdiff(rz_, current_rz), (rz_, ry_, rx_)))
+            clear = [r for r in reps if r[0]]
+            if not clear:
+                rej["clearance"] += 1
+                if len(rej_examples) < 3:
+                    rej_examples.append(f"idx{idx}(기울기 {tilt:.0f}도): {reps[0][1]}")
+                continue
+            rz, ry, rx = min(clear, key=lambda r: r[2])[3]
+
+            passing.append({
                 "idx": idx, "score": gg.scores[idx], "width_mm": widths_for_filter_mm[idx],
                 "x": x_final, "y": y_final, "z": z_final,
-                "rz": rz, "ry": ry, "rx": rx, "floor_clipped": floor_clipped,
+                "rz": rz, "ry": ry, "rx": rx, "floor_clipped": floor_clipped, "tilt_deg": tilt,
+                "obj": obj,
             })
-            if len(candidates) >= MAX_CANDIDATES_TO_OFFER:
-                break  # score 내림차순이므로 이 시점까지가 상위 N개
+            per_obj_pass[obj] = per_obj_pass.get(obj, 0) + 1
+
+        print(f"[후보 필터] 폭 통과 {len(valid_idx)}개 중: 기울기 초과 {rej['tilt']}, "
+              f"몸체/경로 간섭 {rej['clearance']}, 절대 Z 하한 {rej['z_abs']} 탈락, 통과 {len(passing)}개 "
+              f"(물체별 {dict(sorted(per_obj_pass.items()))}, -1 = 소속 없음)")
+        for ex in rej_examples:
+            print(f"    간섭 예: {ex}")
+        candidates = pick_candidates_per_object(passing, MAX_CANDIDATES_TO_OFFER, MAX_CANDIDATES_PER_OBJECT)
 
         if not candidates:
             self.get_logger().warn(
-                f"수직/Z안전 조건을 통과한 grasp가 없음 (허용범위 밖 {rejected_orientation}개 포함). "
-                "이 물체는 지금 조건으로는 접근 불가 - 경로 계획 없이는 실행 안 함 "
+                "기울기/몸체 간섭/Z안전 조건을 통과한 grasp가 없음 - 이 물체는 지금 조건으로는 접근 불가 "
                 "(Move/Push로 위치를 바꾼 뒤 재시도하는 로직은 아직 미구현).")
             return None
 
@@ -2588,6 +3102,7 @@ class GraspNetLiveNode(Node):
             print(f"  [{i}] score={c['score']:.3f}  width={c['width_mm']:.1f}mm  "
                   f"pos(mm)=({c['x']:.1f}, {c['y']:.1f}, {c['z']:.1f})  "
                   f"rot(deg)=(Rz={c['rz']:.1f}, Ry={c['ry']:.1f}, Rx={c['rx']:.1f})  "
+                  f"기울기={c['tilt_deg']:.0f}도  물체#{c['obj'] if c['obj'] >= 0 else '?'}  "
                   f"{c['ik_note']}"
                   + (" [Z클리핑됨]" if c["floor_clipped"] else ""))
 
