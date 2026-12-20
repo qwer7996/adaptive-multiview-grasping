@@ -1,9 +1,12 @@
-# 파지 기반 선택적 관측을 이용한 적응형 다중 시점 파지
+# Adaptive Multi-View Grasping for Robot Manipulators Using Grasp-Driven Selective Observation
 
-필요한 시점만 골라 관측하는 매니퓰레이터 파지 기법입니다. 지금 가진 포인트 클라우드로 "지금 잡을 수 있는지"를 먼저 판단하고, 잡을 수 없을 때만 가장 덜 관측된 방향의 시점을 추가합니다.
+**파지 기반 선택적 관측을 이용한 매니퓰레이터의 적응형 다중 시점 파지 기법**
 
-- 📄 **오지훈**(1저자), 이동섭, 옥승호, "파지 기반 선택적 관측을 이용한 매니퓰레이터의 적응형 다중 시점 파지 기법", 제22회 한국로봇종합학술대회(KRoC 2027) 투고 · 로봇학회논문지 동시 제출 · *심사 중*
-- 🏫 동의대학교 인공지능로봇연구소(RECS) · 부산 ANCHOR 사업 지원
+**Ji-hun Oh** (1저자), Dong-Sup Lee, Seung-Ho Ok · 제22회 한국로봇종합학술대회(KRoC 2027) 투고 · 로봇학회논문지 동시 제출 · *심사 중*
+동의대학교 인공지능로봇연구소(RECS) · 부산 ANCHOR 사업 지원
+
+> 지금까지 얻은 포인트 클라우드로 **"지금 잡을 수 있는가"를 먼저 판단**하고, 잡을 수 없을 때만 **가장 덜 관측된 방향의 시점을 추가**합니다.
+> 고정 5시점 대비 **성공률 50 → 75 %**, **시점 수 −33 %**, **인식 시간 −53 %**.
 
 ## 결과 (물체 4종 × 배치 3가지, 조건별 24회 · 총 96회)
 
@@ -32,49 +35,51 @@ D의 시점 수·시간은 로그가 온전한 22회 기준입니다.
 
 **하드웨어**: ZEUS ZRA-0503P 6축 매니퓰레이터 · Festo EHPS-16-A-RA50 평행 그리퍼 · Intel RealSense D435if (그리퍼 장착)
 
-## 파이프라인
+## 시스템 구성
 
 ```
-RealSense (color + aligned depth)
-   │
-   ├─ GraspNet 노드: 점군 → GraspNet-baseline 추론 → 후보 필터링 → Open3D 확인
-   └─ SAM2 노드   : 클릭 → SAM2 마스크 + depth로 대략 위치 → 그 위로 카메라 이동(hover)
-                     → 다시 측정해 정밀 위치 계산 (원근 왜곡 감소)
-   │
-   ▼
-ChArUco 핸드-아이 캘리브레이션 (camera → base 변환)
-   ▼
-ZEUS 로봇 TCP 서버 → Pick & Place → 홈 복귀
+ [PC · Ubuntu 22.04 / ROS 2 Humble]                       [ZEUS 컨트롤러 · Python 2.7]
+ RealSense D435if (그리퍼 장착, eye-in-hand)
+      │ color + aligned depth
+      ▼
+ ros2_nodes/grasp_target_node_graspnet.py
+   GraspNet 후보 → 실행 가능성 판정 → 평행 접촉각 θ
+   → (θ>20°) 시점 선택·추가 관측·점군 병합
+      │ ChArUco 핸드-아이 변환 (camera → base)
+      ▼
+ pc/zeus_client.py  ── TCP/IP "MOVE:x,y,z,rz,ry,rx" ──▶  controller/tcp_server_zeus.py
+                                                          → i611 API → ZEUS ZRA-0503P
 ```
 
-## 설계 결정
+## 폴더
 
-| 문제 | 결정 |
+| 폴더 | 내용 |
 |---|---|
-| 테이블을 통째로 지우면 GraspNet 학습 분포에서 벗어나고 충돌 검사도 못 함 | RANSAC으로 테이블 평면을 찾고, 그 XY 범위 밖 배경만 제외 (테이블·물체는 유지) |
-| 작업대 낭떠러지 벽면이 XY 필터를 통과함 | 카메라 기준 거리(Z) 상한 추가 |
-| 모션 플래너가 없어 옆에서 접근하면 충돌 여부를 검증할 수 없음 | 접근축 기울기 상한 + 그리퍼·카메라 모델과 점군의 간섭 검사를 통과한 후보만 실행 |
-| 목표 Z가 테이블 아래로 들어가 모터 과부하로 강제 종료된 사고 | 테이블 평면 Z 기준 안전 하한으로 클리핑 |
-| 그리퍼 개폭(45 mm)보다 넓은 후보 | 추론 직후 후보에서 제외 |
-| 회전 변환에서 부호·축을 실수할 위험 | `scipy` Rotation으로 ZYX Euler 추출 (기존 변환 모듈 컨벤션과 일치시킴) |
-| 실제로 얼마나 성공하는지 근거가 없음 | 후보별 검증 결과(`results.csv`)와 실행 결과(`executions.csv`)를 나눠 기록하는 로거 추가 |
+| `ros2_nodes/` | GraspNet 파지 노드, SAM2 클릭→재관측 노드, 실험 로거(후보 검증 `results.csv` / 실행 결과 `executions.csv`) |
+| `calibration/` | ChArUco 보드 생성 → eye-in-hand 데이터 자동 수집 → 핸드-아이 계산 → 실로봇 검증, 내부 파라미터 재보정, 오일러 컨벤션 진단 |
+| `pc/` | ZEUS TCP 클라이언트, 키보드 원격 조작(좌표 추출) |
+| `controller/` | 컨트롤러 측 TCP 서버, TCP(146 mm) 등록, 홈 복귀 |
 
-## 파일
+## 구현하면서 해결한 문제
 
-```
-ros2_nodes/
-  grasp_target_node_graspnet.py   GraspNet 기반 파지 노드
-  grasp_target_node_sam2.py       SAM2 클릭 → 2단계 재관측 파지 노드
-  grasp_experiment_logger.py      파지 실험 정량 기록 (ROS/torch 의존성 없음)
-```
+| 문제 | 해결 |
+|---|---|
+| 테이블을 통째로 지우면 GraspNet 학습 분포에서 벗어나고 충돌 검사도 못 함 | RANSAC 테이블 평면의 XY 범위 밖 배경만 제외 |
+| 모델이 추정한 파지 폭이 윗면만 보고 정해져 실제보다 작음 | 핑거 사이 점들의 닫힘 방향 분포로 폭을 직접 측정 |
+| 목표 Z가 테이블 아래로 들어가 모터 과부하로 강제 종료 | 테이블 평면 기준 Z 안전 하한 클리핑 |
+| 회전 변환 컨벤션 불일치 | 6가지 오일러 순열 결과를 비교하는 진단 스크립트로 컨벤션 확정, `scipy` ZYX로 통일 |
+| 핸드-아이 결과 신뢰도 | 체스보드 → ChArUco로 교체, 이미지별 코너 일관성 점검, 실로봇 위치 검증 |
+| TCP 미등록 시 좌표 기준 불일치 | 플랜지→파지 중심 146 mm 실측 후 Tool 1로 등록 |
 
 ## 실행 환경
 
-- Ubuntu + ROS 2, `realsense2_camera` (`align_depth.enable:=true`)
-- GraspNet-baseline (torch 1.11.0+cu113), SAM2, Open3D
-- 연구실 장비 경로(`/home/rces/...`)와 `camera_base_transform.py`, `zeus_client.py`가 필요합니다. 이 저장소에는 노드 코드만 있습니다.
+- PC: Ubuntu 22.04, ROS 2 Humble, `realsense2_camera`(`align_depth.enable:=true`), GraspNet-baseline(torch 1.11.0+cu113), Open3D, OpenCV(aruco)
+- 컨트롤러: ZEUS i611 Python 2.7 환경 (`controller/` 스크립트는 컨트롤러에서 실행)
+- 연구실 장비 경로(`/home/rces/...`)와 GraspNet 체크포인트는 이 저장소에 포함하지 않았습니다.
 
-## 상태
+## 향후 연구
 
-- 진행 중입니다. 파지 성공률은 `grasp_experiment_logger`로 수집하고 있으며, 아직 정리된 수치는 없습니다.
-- 옆에서만 잡을 수 있는 물체를 밀어서 위치를 바꾸는 Move/Push 로직은 아직 구현하지 않았습니다.
+- 시행 수를 늘려 통계적으로 검증
+- 경사 시점의 수와 방향 확장
+- 점군 기반 시점 선택에 VLM 물체 인식 결합
+- 물체가 겹친 환경, 그리퍼 회전 오차 고려

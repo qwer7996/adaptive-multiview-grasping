@@ -1,0 +1,6 @@
+__pycache__/
+*.pyc
+*.pkl
+calibration_data*/
+handeye_result*.json
+experiments/
